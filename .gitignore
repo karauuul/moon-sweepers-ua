@@ -1,0 +1,4 @@
+__pycache__/
+dist/
+publish/
+uk/0*.txt
