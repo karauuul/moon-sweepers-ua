@@ -38,7 +38,8 @@ Windows може лаятись на exe, бо він без цифрового 
 ## Файли
 
 - `uk.json`, `code.json`, `uk/`: тексти
-- `python patch.py check`: перевірка текстів
+- `python patch.py lint`: перевірка `uk.json` без гри, на GitHub запускається сама
+- `python patch.py check`: повна перевірка текстів, потрібні файли гри
 - `python patch.py diff`: що змінилося в грі після патча
 - `python test_diff.py`: тест цього порівняння, гра не потрібна
 - `python test_patch.py`: перевірка резервних копій, гра не потрібна
