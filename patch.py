@@ -1,4 +1,5 @@
 """Moon Sweepers: українська замість російської. Без залежностей.
+  python patch.py lint      перевірити uk.json без файлів гри (це ж запускає GitHub)
   python patch.py check     перевірити переклад проти файлів гри (нічого не змінює)
   python patch.py apply     зробити копію resources.assets.orig і вписати українську (гра має бути закрита)
   python patch.py restore   повернути оригінал
@@ -84,6 +85,38 @@ def key(e):
     return e.get("msgctxt", "") + "\x04" + e["msgid"]
 
 
+def problems(en, ua):
+    """Помилки одного перекладу, які видно без файлів гри."""
+    out = []
+    if collections.Counter(TOKEN.findall(en)) != collections.Counter(TOKEN.findall(ua)):
+        out.append(f"підстановки: {en!r} -> {ua!r}")
+    if en.count("\n") != ua.count("\n") or en != en.strip() and ua == ua.strip():
+        out.append(f"переноси/пробіли: {en!r} -> {ua!r}")
+    if re.search("[ыэъё]", ua, re.I) or not ua.strip():
+        out.append(f"не українська або порожньо: {en!r} -> {ua!r}")
+    return out
+
+
+def lint(path):
+    """Перевіряє uk.json сам по собі: англійський оригінал є в ключах. Повертає (кількість рядків, помилки)."""
+    try:
+        with open(path, encoding="utf8") as f:
+            pairs = json.load(f, object_pairs_hook=lambda p: p)
+    except ValueError as e:  # і зламаний JSON, і не UTF-8
+        return 0, [f"не читається як JSON: {e}"]
+    if not isinstance(pairs, list) or not pairs or not all(isinstance(p, tuple) for p in pairs):
+        return 0, ["має бути непорожній об'єкт «ключ: переклад»"]
+    errors = [f"ключ повторюється: {k!r}" for k, n in collections.Counter(k for k, _ in pairs).items() if n > 1]
+    for k, ua in pairs:
+        if k.count("\x04") != 1:
+            errors.append(f"у ключі має бути рівно один \\u0004: {k!r}")
+        elif not isinstance(ua, str):
+            errors.append(f"переклад має бути рядком: {k!r}")
+        else:
+            errors += problems(k.split("\x04")[1], ua)
+    return len(pairs), errors
+
+
 def build(src):
     """Повертає [(зміщення, старий розмір, нові байти)] і список зауважень."""
     uk = json.load(open(os.path.join(HERE, "uk.json"), encoding="utf8"))
@@ -103,12 +136,7 @@ def build(src):
                 notes.append(f"немає перекладу: {en!r}")
                 ua = en
             else:
-                if collections.Counter(TOKEN.findall(en)) != collections.Counter(TOKEN.findall(ua)):
-                    errors.append(f"підстановки: {en!r} -> {ua!r}")
-                if en.count("\n") != ua.count("\n") or en != en.strip() and ua == ua.strip():
-                    errors.append(f"переноси/пробіли: {en!r} -> {ua!r}")
-                if re.search("[ыэъё]", ua, re.I) or not ua.strip():
-                    errors.append(f"не українська або порожньо: {en!r} -> {ua!r}")
+                errors += problems(en, ua)
                 if len(ua) > limit[key(e)] * 1.15 + 2:
                     notes.append(f"довше за інші мови ({len(ua)}/{limit[key(e)]}): {en!r} -> {ua!r}")
             new[key(e)] = ua
@@ -219,6 +247,12 @@ def patched(path):
 
 
 def main(cmd):
+    if cmd == "lint":
+        count, errors = lint(os.path.join(HERE, "uk.json"))
+        if errors:
+            raise SystemExit("ПОМИЛКИ:\n" + "\n".join(errors))
+        print(f"OK: {count} рядків")
+        return
     if cmd == "check":
         parts, notes = build(BACKUP if patched(ASSETS) else ASSETS)
         b = open(META, "rb").read()
