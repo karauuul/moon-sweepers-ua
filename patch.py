@@ -261,10 +261,14 @@ def save_backup(orig, parts):
     save(BACKUP, b"".join(out))
 
 
-def half_restored(cur):
-    """Мітки вже нема, але повернення обірвалося: прапор повертається останнім, тож він досі підмінений."""
+def interrupted(cur, orig):
+    """Мітки нема, але запис обірвався. Каталог пишеться першим, а прапор останнім, тож видно обидва випадки:
+    після обірваного встановлення в каталозі більше українських літер, після обірваного повернення прапор ще підмінений."""
+    def letters(b):
+        at, size = find(b, "russian")
+        return sum(c in "іїєґІЇЄҐ" for c in b[at:at + size].decode("utf8", "replace"))
     ru, ua = texture(cur, "russian"), texture(cur, "ua")
-    return cur[ru:ru + 132] == cur[ua:ua + 132]
+    return cur[ru:ru + 132] == cur[ua:ua + 132] or letters(cur) > letters(orig)
 
 
 def original(cur):
@@ -272,7 +276,7 @@ def original(cur):
     orig = load_backup(cur)  # першою, бо тільки її можна звірити
     # Без мітки файл чистий: перший запуск або оновлення гри. Сама лише копія, що зійшлася, цього не спростовує:
     # оновлення могло змінити тільки ті шматки, які вона підставляє.
-    if MARK not in cur and not (orig and half_restored(cur)):
+    if MARK not in cur and not (orig and interrupted(cur, orig)):
         return cur
     if orig and MARK not in orig:
         return orig
