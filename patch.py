@@ -1,5 +1,6 @@
 """Moon Sweepers: українська замість російської. Без залежностей.
   python patch.py check     перевірити переклад проти файлів гри (нічого не змінює)
+  python patch.py diff      після оновлення гри: які рядки нові, змінені й видалені проти uk.json (нічого не змінює)
   python patch.py apply     зробити копію оригіналу і вписати українську (гра має бути закрита)
   python patch.py restore   повернути оригінал
 Копій дві: повна resources.assets.orig і коротка resources.assets.ua-backup, спільна з програмою-інсталятором
@@ -9,7 +10,7 @@
 Ключі uk.json, яких немає в каталозі гри, дописуються в його кінець: розробники забули їх туди внести.
 code.json: написи, що гра бере з коду без перекладача (кг, м, кВт…), їх міняємо в global-metadata.dat.
 """
-import collections, glob, hashlib, json, mmap, os, re, struct, subprocess, sys
+import collections, difflib, glob, hashlib, json, mmap, os, re, struct, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GAME = r"C:\Program Files (x86)\Steam\steamapps\common\Moon Sweepers\MoonSweepers_Data"
@@ -217,6 +218,81 @@ def meta_patched(b):
     return "Українська".encode() in literals(b)[3]
 
 
+def in_files(texts, src, paths):
+    """Які з рядків записані у файлах Unity (u32 довжина, текст), тобто гра бере їх зі сцен чи об'єктів."""
+    left = {t: struct.pack("<I", len(t.encode())) + t.encode() for t in texts}
+    found = {t for t, raw in left.items() if raw in src}
+    left = {t: raw for t, raw in left.items() if t not in found}
+    for path in paths:
+        if not left or not os.path.getsize(path):
+            continue
+        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            hit = {t for t, raw in left.items() if m.find(raw) >= 0}
+        found |= hit
+        left = {t: raw for t, raw in left.items() if t not in hit}
+    return found
+
+
+def pair(new, gone):
+    """Зводить новий рядок зі схожим зниклим: це той самий текст, який розробники переписали. {новий: старий}"""
+    near = []
+    for n in new:
+        s = difflib.SequenceMatcher(None, b=n.split("\x04")[1], autojunk=False)
+        for g in gone:
+            s.set_seq1(g.split("\x04")[1])
+            if s.real_quick_ratio() >= 0.6 and s.quick_ratio() >= 0.6 and s.ratio() >= 0.6:
+                near.append((s.ratio(), n.split("\x04")[0] == g.split("\x04")[0], n, g))
+    pairs = {}
+    for _, _, n, g in sorted(near, key=lambda x: x[:2], reverse=True):
+        if n not in pairs and g not in pairs.values():
+            pairs[n] = g
+    return pairs
+
+
+def diff(src, meta):
+    """src, meta: байти оригіналів. Порівнює каталог гри з uk.json. Помилки перекладу тут не заважають: їх шукає check."""
+    uk = json.load(open(os.path.join(HERE, "uk.json"), encoding="utf8"))
+    code = json.load(open(os.path.join(HERE, "code.json"), encoding="utf8"))["texts"]
+    at, size = find(src, "russian")
+    cat = {key(e): None for e in parse(src[at:at + size].decode("utf8")) if e["msgid"]}
+    lits = set(literals(meta)[3])
+    new = [k for k in cat if k not in uk]
+    # рядка немає в каталозі: або його прибрали з гри, або розробники забули внести його в каталог
+    out = {k: k.split("\x04")[1] for k in uk if k not in cat}
+    used = {t for t in out.values() if t.encode() in lits}
+    data = os.path.dirname(ASSETS)
+    files = sorted(glob.glob(os.path.join(glob.escape(data), "level*")) + glob.glob(os.path.join(glob.escape(data), "sharedassets*.assets")))
+    used |= in_files(set(out.values()) - used, src, files)
+    gone = [k for k, t in out.items() if t not in used]
+    pairs = pair(new, gone)
+    return {
+        "new": [k for k in new if k not in pairs],
+        "changed": [(pairs[k], k, uk[pairs[k]]) for k in new if k in pairs],
+        "removed": [k for k in gone if k not in pairs.values()],
+        "kept": len(out) - len(gone),
+        "code": [k for k in code if k.encode() not in lits],
+    }
+
+
+def show(d):
+    """Рядки друкуються так, як записані в uk.json, щоб їх можна було просто скопіювати."""
+    js = lambda s: json.dumps(s, ensure_ascii=False)
+    print(f"НОВІ ({len(d['new'])}): додати в uk.json і перекласти")
+    for k in d["new"]:
+        print(f' {js(k)}: "",')
+    print(f"\nЗМІНЕНІ ({len(d['changed'])}): замінити рядок у uk.json і виправити переклад")
+    for old, k, ua in d["changed"]:
+        print(f"- {js(old)}: {js(ua)},\n+ {js(k)}: {js(ua)},")
+    print(f"\nВИДАЛЕНІ ({len(d['removed'])}): у файлах гри не знайдено, перевірити й прибрати з uk.json")
+    for k in d["removed"]:
+        print(f" {js(k)}")
+    if d["code"]:
+        print(f"\nНАПИСИ З КОДУ ({len(d['code'])}): у грі не знайдено, перевірити code.json")
+        for k in d["code"]:
+            print(f" {js(k)}")
+    print(f"\nПоза каталогом, але є у файлах гри (не чіпати): {d['kept']}")
+
+
 def running():
     return "MoonSweepers.exe" in subprocess.run(
         ["tasklist", "/FI", "IMAGENAME eq MoonSweepers.exe"], capture_output=True, text=True, errors="replace").stdout
@@ -300,12 +376,15 @@ def meta_original(cur):
 
 
 def main(cmd):
-    if cmd not in ("check", "apply", "restore"):
+    if cmd not in ("check", "diff", "apply", "restore"):
         raise SystemExit(__doc__)
-    if cmd != "check" and "MS_ASSETS" not in os.environ and running():
+    if cmd not in ("check", "diff") and "MS_ASSETS" not in os.environ and running():
         raise SystemExit("Спершу закрий гру.")
     cur = read(ASSETS)
     orig = original(cur)
+    if cmd == "diff":
+        show(diff(orig, meta_original(read(META))))
+        return
     if cmd == "restore":
         if orig != cur:
             save(ASSETS, orig)
