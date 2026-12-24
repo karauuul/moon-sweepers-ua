@@ -145,6 +145,33 @@ class Backups(unittest.TestCase):
         self.applied()
         self.assertEqual(self.get(self.orig), CLEAN)
 
+    def test_interrupted_install(self):
+        done = self.applied()
+        copies = self.get(self.orig), self.get(self.backup)
+        at, size = patch.find(done, "russian")
+        for part in (4096, size // 4):  # каталог обірвано до мітки, прапор ще старий
+            half = done[:at + part] + CLEAN[at + part:]
+            self.assertNotIn(patch.MARK, half)
+            for cmd in ("apply", "restore"):
+                self.put(self.assets, half)
+                self.run_patch(cmd)
+                self.assertEqual((self.get(self.orig), self.get(self.backup)), copies)
+            self.assertEqual(self.get(self.assets), CLEAN)
+
+    def test_update_inside_patched_parts(self):
+        """Оновлення тієї самої довжини, що змінило лише перекладні шматки: копія «сходиться», але вона стара."""
+        for old, new in ((b'msgstr "x', b'msgstr "y'), ("Х".encode(), "Ц".encode())):
+            self.put(self.assets, CLEAN)
+            self.applied()
+            fresh = CLEAN.replace(old, new, 1)
+            self.assertNotEqual(fresh, CLEAN)
+            self.put(self.assets, fresh)
+            self.run_patch("restore")
+            self.assertEqual(self.get(self.assets), fresh)
+            self.applied()
+            self.assertEqual(self.get(self.orig), fresh)
+            self.restored(fresh)
+
     def test_unusable_file_keeps_old_copies(self):
         self.applied()
         copies = self.get(self.orig), self.get(self.backup)
