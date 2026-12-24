@@ -27,6 +27,7 @@ Windows може лаятись на exe, бо він без цифрового 
 
 - `uk.json`, `code.json`, `uk/`: тексти
 - `python patch.py check`: перевірка текстів
+- `python test_patch.py`: перевірка резервних копій, гра не потрібна
 - `build.ps1`: збірка exe
 
 Код під [MIT](LICENSE), шрифт Jost під [OFL](fonts/OFL.txt). Гра та її оригінальні тексти належать розробникам.
