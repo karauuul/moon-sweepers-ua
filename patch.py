@@ -1,19 +1,23 @@
 """Moon Sweepers: українська замість російської. Без залежностей.
   python patch.py check     перевірити переклад проти файлів гри (нічого не змінює)
   python patch.py diff      після оновлення гри: які рядки нові, змінені й видалені проти uk.json (нічого не змінює)
-  python patch.py apply     зробити копію resources.assets.orig і вписати українську (гра має бути закрита)
+  python patch.py apply     зробити копію оригіналу і вписати українську (гра має бути закрита)
   python patch.py restore   повернути оригінал
+Копій дві: повна resources.assets.orig і коротка resources.assets.ua-backup, спільна з програмою-інсталятором
+(installer/Installer.cs). Тож ставити й повертати оригінал можна будь-чим із двох, у будь-якому порядку.
 Правити переклад у uk.json (ключ = англійський рядок); uk/0*.txt лише чернетки за номерами. Після
 оновлення гри запусти apply ще раз, а нові рядки лишаються англійськими, доки їх не додати в uk.json.
 Ключі uk.json, яких немає в каталозі гри, дописуються в його кінець: розробники забули їх туди внести.
 code.json: написи, що гра бере з коду без перекладача (кг, м, кВт…), їх міняємо в global-metadata.dat.
 """
-import collections, difflib, glob, json, mmap, os, re, shutil, struct, subprocess, sys
+import collections, difflib, glob, hashlib, json, mmap, os, re, struct, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GAME = r"C:\Program Files (x86)\Steam\steamapps\common\Moon Sweepers\MoonSweepers_Data"
 ASSETS = os.environ.get("MS_ASSETS") or os.path.join(GAME, "resources.assets")  # MS_ASSETS: проба на копії
-BACKUP = ASSETS + ".orig"
+ORIG = ASSETS + ".orig"
+BACKUP = ASSETS + ".ua-backup"  # формат інсталятора: лише змінені шматки й SHA-256 цілого оригіналу
+MAGIC = b"\x05MSUA1"  # так BinaryWriter у C# пише рядок "MSUA1"
 META = os.environ.get("MS_META") or os.path.join(GAME, "il2cpp_data", "Metadata", "global-metadata.dat")
 MARK = b"# Moon Sweepers UA "
 EXTRA = ["PlayerContract.russian", "Amendment.russian", "Slides.russian", "IntroSlides.russian"]
@@ -86,12 +90,17 @@ def key(e):
 
 
 def build(src):
-    """Повертає [(зміщення, старий розмір, нові байти)] і список зауважень."""
+    """src: байти оригіналу. Повертає [(зміщення, старий розмір, нові байти)] і список зауважень."""
     uk = json.load(open(os.path.join(HERE, "uk.json"), encoding="utf8"))
     notes, parts = [], []
-    with open(src, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+    with mmap.mmap(-1, len(src)) as m:
+        m.write(src)
+        m.seek(0)  # find шукає від поточної позиції
         at, size = find(m, "russian")
-        cat = parse(m[at:at + size].decode("utf8"))
+        text = m[at:at + size].decode("utf8")
+        if sum(c in "іїєґ" for c in text) > 1000:  # та сама перевірка, що в інсталяторі
+            raise SystemExit("У грі вже є інший український переклад, це не оригінал.")
+        cat = parse(text)
         limit = {}
         for lang in ("russian", "polish", "german", "french"):
             a, s = find(m, lang)
@@ -209,10 +218,11 @@ def meta_patched(b):
     return "Українська".encode() in literals(b)[3]
 
 
-def in_files(texts, paths):
+def in_files(texts, src, paths):
     """Які з рядків записані у файлах Unity (u32 довжина, текст), тобто гра бере їх зі сцен чи об'єктів."""
     left = {t: struct.pack("<I", len(t.encode())) + t.encode() for t in texts}
-    found = set()
+    found = {t for t, raw in left.items() if raw in src}
+    left = {t: raw for t, raw in left.items() if t not in found}
     for path in paths:
         if not left or not os.path.getsize(path):
             continue
@@ -240,20 +250,19 @@ def pair(new, gone):
 
 
 def diff(src, meta):
-    """Порівнює каталог гри з uk.json. Помилки перекладу тут не заважають: їх шукає check."""
+    """src, meta: байти оригіналів. Порівнює каталог гри з uk.json. Помилки перекладу тут не заважають: їх шукає check."""
     uk = json.load(open(os.path.join(HERE, "uk.json"), encoding="utf8"))
     code = json.load(open(os.path.join(HERE, "code.json"), encoding="utf8"))["texts"]
-    with open(src, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
-        at, size = find(m, "russian")
-        cat = {key(e): None for e in parse(m[at:at + size].decode("utf8")) if e["msgid"]}
+    at, size = find(src, "russian")
+    cat = {key(e): None for e in parse(src[at:at + size].decode("utf8")) if e["msgid"]}
     lits = set(literals(meta)[3])
     new = [k for k in cat if k not in uk]
     # рядка немає в каталозі: або його прибрали з гри, або розробники забули внести його в каталог
     out = {k: k.split("\x04")[1] for k in uk if k not in cat}
     used = {t for t in out.values() if t.encode() in lits}
     data = os.path.dirname(ASSETS)
-    files = [src] + sorted(glob.glob(os.path.join(glob.escape(data), "level*")) + glob.glob(os.path.join(glob.escape(data), "sharedassets*.assets")))
-    used |= in_files(set(out.values()) - used, files)
+    files = sorted(glob.glob(os.path.join(glob.escape(data), "level*")) + glob.glob(os.path.join(glob.escape(data), "sharedassets*.assets")))
+    used |= in_files(set(out.values()) - used, src, files)
     gone = [k for k, t in out.items() if t not in used]
     pairs = pair(new, gone)
     return {
@@ -289,55 +298,110 @@ def running():
         ["tasklist", "/FI", "IMAGENAME eq MoonSweepers.exe"], capture_output=True, text=True, errors="replace").stdout
 
 
-def patched(path):
-    with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
-        return m.find(MARK) >= 0
+def read(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def save(path, data):
+    """Через тимчасовий файл: обірваний запис не зіпсує того, що вже лежить на місці."""
+    with open(path + ".tmp", "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(path + ".tmp", path)
+
+
+def load_backup(cur):
+    """Оригінал із копії .ua-backup або None, якщо копії немає чи вона не від цього файлу (SHA-256 не збігся)."""
+    if not os.path.exists(BACKUP):
+        return None
+    b, res, pos = read(BACKUP), bytearray(cur), len(MAGIC) + 44
+    try:
+        size, sha, count = struct.unpack_from("<q32si", b, len(MAGIC))
+        if not b.startswith(MAGIC) or size != len(cur):
+            return None
+        for _ in range(count):
+            at, n = struct.unpack_from("<qi", b, pos)
+            res[at:at + n] = b[pos + 12:pos + 12 + n]
+            pos += 12 + n
+    except struct.error:
+        return None
+    return bytes(res) if hashlib.sha256(res).digest() == sha else None
+
+
+def save_backup(orig, parts):
+    out = [MAGIC, struct.pack("<q32si", len(orig), hashlib.sha256(orig).digest(), len(parts))]
+    for at, size, _ in parts:
+        out += [struct.pack("<qi", at, size), orig[at:at + size]]
+    save(BACKUP, b"".join(out))
+
+
+def original(cur):
+    """Оригінал для поточного файлу гри. Файл із нашою міткою оригіналом не вважаємо ніколи."""
+    orig = load_backup(cur)  # першою, бо тільки її можна звірити; рятує й після обірваного повернення
+    if orig and MARK not in orig:
+        return orig
+    if MARK not in cur:  # чистий файл: перший запуск або після оновлення гри
+        return cur
+    if os.path.exists(ORIG) and os.path.getsize(ORIG) == len(cur):
+        orig = read(ORIG)
+        if MARK not in orig:
+            return orig
+    raise SystemExit("Переклад уже в грі, а придатної копії оригіналу (.ua-backup чи .orig) немає. "
+                     "Перевір цілісність файлів гри у Steam і запусти ще раз.")
+
+
+def meta_original(cur):
+    if not meta_patched(cur):
+        return cur
+    if os.path.exists(META + ".orig"):
+        orig = read(META + ".orig")
+        if len(orig) == len(cur) and not meta_patched(orig):
+            return orig
+    raise SystemExit("global-metadata.dat уже перекладено, а придатної копії .orig немає. "
+                     "Перевір цілісність файлів гри у Steam і запусти ще раз.")
 
 
 def main(cmd):
-    if cmd == "diff":
-        b = open(META, "rb").read()
-        show(diff(BACKUP if patched(ASSETS) else ASSETS, open(META + ".orig", "rb").read() if meta_patched(b) else b))
-        return
-    if cmd == "check":
-        parts, notes = build(BACKUP if patched(ASSETS) else ASSETS)
-        b = open(META, "rb").read()
-        notes += build_meta(open(META + ".orig", "rb").read() if meta_patched(b) else b)[1]
-        print("\n".join(notes))
-        print(f"OK: {len(parts)} частин, зауважень {len(notes)}")
-        return
-    if "MS_ASSETS" not in os.environ and running():
-        raise SystemExit("Спершу закрий гру.")
-    if cmd == "restore":
-        if not patched(ASSETS):
-            raise SystemExit("У грі й так оригінал.")
-        shutil.copyfile(BACKUP, ASSETS)
-        if meta_patched(open(META, "rb").read()):
-            shutil.copyfile(META + ".orig", META)
-        print("Оригінал повернуто.")
-    elif cmd == "apply":
-        if patched(ASSETS):
-            src = BACKUP
-        else:  # чистий файл (перший запуск або після оновлення гри): копію оновити
-            shutil.copyfile(ASSETS, BACKUP)
-            src = BACKUP
-        parts, notes = build(src)
-        if not meta_patched(open(META, "rb").read()):
-            shutil.copyfile(META, META + ".orig")
-        meta, more = build_meta(open(META + ".orig", "rb").read())
-        notes += more
-        with open(ASSETS, "r+b") as f:
-            for at, _, data in parts:
-                f.seek(at)
-                f.write(data)
-        with open(META, "r+b") as f:
-            f.write(meta)
-        assert os.path.getsize(ASSETS) == os.path.getsize(BACKUP) and patched(ASSETS)
-        assert open(META, "rb").read() == meta and meta_patched(meta)
-        print("\n".join(more))
-        print(f"Готово, українська в грі. Без перекладу: {sum(n.startswith('немає') for n in notes)}")
-    else:
+    if cmd not in ("check", "diff", "apply", "restore"):
         raise SystemExit(__doc__)
+    if cmd not in ("check", "diff") and "MS_ASSETS" not in os.environ and running():
+        raise SystemExit("Спершу закрий гру.")
+    cur = read(ASSETS)
+    orig = original(cur)
+    if cmd == "diff":
+        show(diff(orig, meta_original(read(META))))
+        return
+    if cmd == "restore":
+        if orig != cur:
+            save(ASSETS, orig)
+        cur_meta = read(META)
+        orig_meta = meta_original(cur_meta)
+        if orig_meta != cur_meta:
+            save(META, orig_meta)
+        print("У грі й так оригінал." if orig == cur and orig_meta == cur_meta else "Оригінал повернуто.")
+        return
+    parts, notes = build(orig)
+    orig_meta = meta_original(read(META))
+    meta, more = build_meta(orig_meta)
+    if cmd == "check":
+        print("\n".join(notes + more))
+        print(f"OK: {len(parts)} частин, зауважень {len(notes + more)}")
+        return
+    new = bytearray(orig)
+    for at, size, data in parts:
+        new[at:at + size] = data
+    # копії оновлюємо лише тепер, коли з оригіналу точно вийшло зібрати переклад
+    save(ORIG, orig)
+    save_backup(orig, parts)
+    save(META + ".orig", orig_meta)
+    save(ASSETS, new)
+    save(META, meta)
+    assert MARK in new and load_backup(read(ASSETS)) == orig
+    assert read(META) == meta and meta_patched(meta)
+    print("\n".join(more))
+    print(f"Готово, українська в грі. Без перекладу: {sum(n.startswith('немає') for n in notes)}")
 
 
 if __name__ == "__main__":
