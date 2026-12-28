@@ -23,7 +23,7 @@ using Microsoft.Win32;
 
 static class Info
 {
-    public const string Version = "1.0.5";
+    public const string Version = "1.0.6";
     public const string AppId = "5335510";
 }
 
