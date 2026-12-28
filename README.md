@@ -2,7 +2,9 @@
 
 Неофіційний переклад Moon Sweepers українською, для Steam-версії на Windows.
 
-[Завантажити](https://github.com/karauuul/moon-sweepers-ua/releases/latest)
+Ukrainian translation for Moon Sweepers (unofficial).
+
+[Завантажити](https://github.com/karauuul/moon-sweepers-ua/releases/latest) · [Посібник у Steam](https://steamcommunity.com/sharedfiles/filedetails/?id=3860724300)
 
 ![Вікно програми](installer/window.png)
 
