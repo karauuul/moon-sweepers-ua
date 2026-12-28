@@ -33,13 +33,13 @@
   "Concept only": "Лише ескіз",
   "CONCEPT ONLY": "ЛИШЕ ЕСКІЗ",
   "Concept": "Ескіз",
-  "Walk-behind": "Ручний",
-  "Crew vehicle": "Для команди",
+  "Walk-behind": "Ідеш позаду",
+  "Crew vehicle": "Авто команди",
   "  ·  max": "  ·  макс.",
   "  ·  tool not owned": "  ·  немає інструмента",
   "Buy the ": "Спершу купи «",
   " under Tools first.": "» в «Інструментах».",
-  "Free test": "Вільна проба",
+  "Free test": "Безплатна проба",
   "UPGRADE  ": "ПОКРАЩИТИ  "
  },
  "donors": [
